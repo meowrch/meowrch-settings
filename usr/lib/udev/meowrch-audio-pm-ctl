@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Disables power saving of snd_hda_intel while the machine runs on AC power,
+# because the codec power down causes audio cracks on some hardware. The value
+# that was active before is stashed in /run and restored when the machine
+# switches back to battery.
+#
+# Invoked from 20-meowrch-audio-pm.rules with one of: init, battery, ac.
+
+PARAM=/sys/module/snd_hda_intel/parameters/power_save
+STATE=/run/udev/snd-hda-intel-powersave
+
+# True when at least one mains supply is online. A machine without any mains
+# supply (a desktop with no battery) counts as running on AC.
+on_ac_power() {
+    local type_f found=0
+    for type_f in /sys/class/power_supply/*/type; do
+        [[ -r "$type_f" && "$(cat "$type_f")" == "Mains" ]] || continue
+        found=1
+        [[ "$(cat "${type_f%/*}/online")" == "1" ]] && return 0
+    done
+    (( ! found ))
+}
+
+# Remember the current power_save value so it can be restored on battery
+save_power_save() {
+    local cur
+    cur="$(cat "$PARAM" 2>/dev/null)" || return 0
+    [[ -n "$cur" && "$cur" != 0 ]] && printf '%s\n' "$cur" > "$STATE"
+    return 0
+}
+
+disable_power_save() {
+    save_power_save
+    echo 0 > "$PARAM"
+}
+
+# Back on battery: restore the saved value, or 10 when nothing was saved
+restore_power_save() {
+    local saved
+    saved="$(cat "$STATE" 2>/dev/null)"
+    echo "${saved:-10}" > "$PARAM"
+}
+
+main() {
+    case "${1:-}" in
+        # Sound card appeared: disable power saving, but only while on AC
+        init)
+            if on_ac_power; then
+                disable_power_save
+            fi
+            ;;
+        # Mains supply went offline
+        battery) restore_power_save ;;
+        # Mains supply came online
+        ac)      disable_power_save ;;
+        *)
+            echo "Usage: $0 {init|battery|ac}" >&2
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"

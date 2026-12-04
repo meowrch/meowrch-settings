@@ -23,15 +23,48 @@ ACTION=="add|change", KERNEL=="nvme[0-9]*", ATTR{queue/rotational}=="0", \
 
 #===> SATA/IDE HDD Performance
 ###############################################################################
-# Set maximum performance for HDD drives
+# Set maximum performance for internal SATA HDDs. ID_BUS is the udev property
+# written by ata_id; USB bridges report "ata" as well, but hdparm can stall for
+# tens of seconds on them, so they are skipped.
 ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", \
-    ATTRS{id/bus}=="ata", RUN+="/usr/bin/hdparm -B 254 -S 0 /dev/%k"
+    ENV{ID_BUS}=="ata", ENV{ID_USB_DRIVER}=="", \
+    RUN+="/usr/bin/hdparm -B 254 -S 0 /dev/%k"
 
 # Set SATA devices to max performance
 ACTION=="add", SUBSYSTEM=="scsi_host", KERNEL=="host*", \
     ATTR{link_power_management_supported}=="1", \
     ATTR{link_power_management_policy}=="*", \
     ATTR{link_power_management_policy}="max_performance"
+###############################################################################
+
+
+#===> Writeback limits for slow disks
+###############################################################################
+# Cap the dirty page cache of USB and removable disks, HDDs and SD/eMMC (mmcblk).
+#
+# vm.dirty_ratio is sized for fast internal drives. Without a per-device cap a
+# slow disk can buffer gigabytes of dirty data, so a copy "finishes" instantly
+# and sync/umount/suspend then stall for a long time. strict_limit enforces
+# max_bytes for this device even while the global dirty limit has not been
+# reached. max_bytes is converted to a fraction of the global dirty limit when
+# written.
+
+# Removable disks
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTR{removable}=="1", \
+    ATTR{bdi/strict_limit}="1", ATTR{bdi/max_bytes}="268435456"
+
+# HDDs
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd[a-z]*", \
+    ATTR{queue/rotational}=="1", ATTR{bdi/strict_limit}="1", ATTR{bdi/max_bytes}="268435456"
+
+# SD cards and eMMC
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="mmcblk[0-9]*", \
+    ATTR{bdi/strict_limit}="1", ATTR{bdi/max_bytes}="268435456"
+
+# USB disks get a smaller cap so ejecting finishes quickly. Keep this rule last:
+# USB disks often also match the removable or HDD rules above.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_BUS}=="usb", \
+    ATTR{bdi/strict_limit}="1", ATTR{bdi/max_bytes}="16777216"
 ###############################################################################
 
 
