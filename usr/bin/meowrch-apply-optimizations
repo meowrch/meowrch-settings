@@ -1,7 +1,9 @@
 #!/bin/bash
 
 # Meowrch System Optimizations Script
-# This script applies runtime optimizations that can't be set via static configs
+# This script applies runtime optimizations that can't be set via static configs.
+# I/O schedulers, THP defrag and audio power saving are owned by the udev rules
+# and tmpfiles of this package, so they are deliberately not touched here.
 
 set -euo pipefail
 
@@ -31,15 +33,27 @@ check_root() {
     fi
 }
 
+# power-profiles-daemon re-applies its own governor, EPP hints and GPU power
+# level whenever it starts or the profile changes, so anything set here would
+# only last until then.
+ppd_is_active() {
+    systemctl -q is-active power-profiles-daemon.service
+}
+
 # Function to optimize CPU governor
 optimize_cpu_governor() {
     log "Optimizing CPU governor..."
-    
+
+    if ppd_is_active; then
+        log "power-profiles-daemon is running, leaving the CPU governor to it"
+        return
+    fi
+
     # Check if cpufreq is available
     if [[ -d /sys/devices/system/cpu/cpu0/cpufreq ]]; then
         # Get available governors
         available_governors=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors 2>/dev/null || echo "")
-        
+
         if [[ $available_governors == *"performance"* ]]; then
             # Set performance governor for all CPUs
             for cpu in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
@@ -56,104 +70,105 @@ optimize_cpu_governor() {
     fi
 }
 
-# Function to optimize I/O scheduler
-optimize_io_scheduler() {
-    log "Optimizing I/O scheduler..."
-    
-    # Optimize block devices
-    for device in /sys/block/*/queue/scheduler; do
-        if [[ -f "$device" ]]; then
-            # Check if device is rotational (HDD) or not (SSD)
-            device_name=$(basename $(dirname $(dirname "$device")))
-            
-            if [[ -f "/sys/block/$device_name/queue/rotational" ]]; then
-                rotational=$(cat "/sys/block/$device_name/queue/rotational")
-                
-                if [[ "$rotational" == "0" ]]; then
-                    # SSD - use none scheduler
-                    if grep -q "none" "$device"; then
-                        echo "none" > "$device"
-                        log "Set none scheduler for SSD $device_name"
-                    fi
-                else
-                    # HDD - use mq-deadline scheduler
-                    if grep -q "mq-deadline" "$device"; then
-                        echo "mq-deadline" > "$device"
-                        log "Set mq-deadline scheduler for HDD $device_name"
-                    fi
-                fi
-            fi
-        fi
-    done
-}
-
 # Function to optimize virtual memory
 optimize_vm() {
     log "Optimizing virtual memory settings..."
-    
-    # Transparent hugepages - set to madvise for better performance
+
+    # Transparent hugepages - set to madvise for better performance.
+    # The defrag policy is set by tmpfiles.d/thp.conf and is left alone here.
     if [[ -f /sys/kernel/mm/transparent_hugepage/enabled ]]; then
         echo "madvise" > /sys/kernel/mm/transparent_hugepage/enabled
         log "Set transparent hugepages to madvise"
     fi
-    
-    # Defrag - set to defer for better performance
-    if [[ -f /sys/kernel/mm/transparent_hugepage/defrag ]]; then
-        echo "defer" > /sys/kernel/mm/transparent_hugepage/defrag
-        log "Set transparent hugepage defrag to defer"
-    fi
+}
+
+# Function to build a cpumask with every CPU set, e.g. "ff" for 8 CPUs or
+# "ffff,ffffffff" for 48 CPUs. rps_cpus rejects bits above the CPU count, so a
+# fixed mask breaks on machines with fewer CPUs and ignores cores on larger ones.
+all_cpus_mask() {
+    local ncpu=$1 rest nibble mask="" i
+
+    for ((i = 0; i < ncpu; i += 4)); do
+        rest=$((ncpu - i))
+        (( rest > 4 )) && rest=4
+        nibble=$(((1 << rest) - 1))
+        (( i % 32 == 0 && i > 0 )) && mask=",$mask"
+        mask="$(printf '%x' "$nibble")$mask"
+    done
+
+    printf '%s' "$mask"
 }
 
 # Function to optimize network
 optimize_network() {
     log "Optimizing network settings..."
-    
-    # Optimize network interface queues
-    for interface in /sys/class/net/*/queues/rx-*/rps_cpus; do
-        if [[ -f "$interface" ]]; then
-            # Set RPS to use all CPUs
-            echo "ff" > "$interface"
-        fi
+
+    local mask queue interface
+    mask="$(all_cpus_mask "$(getconf _NPROCESSORS_CONF)")"
+
+    # Only physical interfaces take interrupts. Steering packets of virtual
+    # ones (loopback, bridges, veth) only adds cross-CPU wakeups.
+    shopt -s nullglob
+    for queue in /sys/class/net/*/queues/rx-*/rps_cpus; do
+        interface="${queue#/sys/class/net/}"
+        interface="${interface%%/*}"
+        [[ -e "/sys/class/net/$interface/device" ]] || continue
+        # Set RPS to use all CPUs
+        echo "$mask" > "$queue"
     done
-    
-    log "Network RPS optimized"
+    shopt -u nullglob
+
+    log "Network RPS optimized (cpumask $mask on physical interfaces)"
 }
 
 # Function to optimize GPU
 optimize_gpu() {
     log "Optimizing GPU settings..."
-    
+
     # NVIDIA GPU optimizations
     if command -v nvidia-smi &> /dev/null; then
         # Set GPU persistence mode
         nvidia-smi -pm 1 &> /dev/null || warn "Failed to set NVIDIA persistence mode"
-        
-        # Set maximum performance mode
-        nvidia-smi -ac $(nvidia-smi --query-gpu=clocks.max.memory,clocks.max.graphics --format=csv,noheader,nounits | tr ',' ' ') &> /dev/null || warn "Failed to set NVIDIA max clocks"
-        
+
+        # Set maximum performance mode. GeForce cards since Pascal have no
+        # application clocks and reject this, so only touch the GPUs where the
+        # driver reports real values instead of warning on every boot
+        local index mem gfx
+        while IFS=', ' read -r index mem gfx; do
+            [[ $mem =~ ^[0-9]+$ && $gfx =~ ^[0-9]+$ ]] || continue
+            nvidia-smi -i "$index" -ac "$mem" "$gfx" &> /dev/null \
+                || warn "Failed to set NVIDIA max clocks for GPU $index"
+        done < <(nvidia-smi --query-gpu=index,clocks.applications.memory,clocks.applications.graphics --format=csv,noheader,nounits)
+
         log "NVIDIA GPU optimizations applied"
     fi
-    
+
     # AMD GPU optimizations
-    if [[ -d /sys/class/drm/card0/device/pp_dpm_sclk ]]; then
-        # Set highest performance level
-        echo "manual" > /sys/class/drm/card0/device/power_dpm_force_performance_level 2>/dev/null || warn "Failed to set AMD GPU performance level"
-        log "AMD GPU optimizations applied"
+    if ppd_is_active; then
+        log "power-profiles-daemon is running, leaving the AMD GPU power level to it"
+        return
     fi
+
+    local level
+    for level in /sys/class/drm/card*/device/power_dpm_force_performance_level; do
+        [[ -e "$level" ]] || continue
+        # Set manual performance level
+        echo "manual" > "$level" 2>/dev/null || warn "Failed to set AMD GPU performance level for ${level%/device/*}"
+        log "AMD GPU optimizations applied"
+    done
 }
 
 # Main execution
 main() {
     log "Starting Meowrch system optimizations..."
-    
+
     check_root
-    
+
     optimize_cpu_governor
-    optimize_io_scheduler
     optimize_vm
     optimize_network
     optimize_gpu
-    
+
     log "Meowrch system optimizations completed successfully!"
 }
 
