@@ -3,7 +3,8 @@ post_install() {
     
     # Включаем мониторинг смены часового пояса
     systemctl enable meowrch-iw-set-regdomain.path
-    systemctl start meowrch-iw-set-regdomain.service
+    # Сервис завершается с ошибкой, если у часового пояса нет своей страны - это нормально
+    systemctl start meowrch-iw-set-regdomain.service || true
 
     # Включаем и запускаем сервис оптимизаций
     systemctl enable meowrch-optimizations.service
@@ -13,8 +14,8 @@ post_install() {
     systemctl enable pci-latency.service
     systemctl start pci-latency.service
     
-    # Включаем и запускаем ZRAM
-    systemctl enable systemd-zram-setup@zram0.service
+    # Запускаем ZRAM. Устройство создаётся генератором zram-generator, у его
+    # юнита нет секции [Install], поэтому "enable" для него ничего не делает
     systemctl start systemd-zram-setup@zram0.service
     
     # Настраиваем earlyoom (только если стандартный файл не изменён)
@@ -84,6 +85,12 @@ pre_remove() {
     
     systemctl stop pci-latency.service
     systemctl disable pci-latency.service
+
+    systemctl stop meowrch-iw-set-regdomain.path
+    systemctl disable meowrch-iw-set-regdomain.path
+
+    systemctl stop ananicy-cpp.service 2>/dev/null || true
+    systemctl disable ananicy-cpp.service 2>/dev/null || true
     
     systemctl stop systemd-zram-setup@zram0.service
     systemctl disable systemd-zram-setup@zram0.service
