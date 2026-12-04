@@ -127,6 +127,10 @@ GLVidHeapReuseRatio=0 - NOT fixed in drivers 575+ (Jan 2026)
 
 `tests/verify.sh` checks the shell syntax, runs `udevadm verify` and `systemd-analyze verify`, and executes the boot-time scripts inside bwrap against a fake `/sys`, with `systemctl` and `nvidia-smi` replaced by stubs. It needs `python3`; the dry runs are skipped when `bwrap` is not installed.
 
+## License
+
+GPL-3.0-only. This repository is a derivative of [CachyOS-Settings](https://github.com/CachyOS/CachyOS-Settings), which is licensed under GPL-3.0 without an "or later" grant, so the same terms apply here. `iw-set-regdomain` keeps its original ISC license (see the header of the file).
+
 # 🙏 Acknowledgements
 
 Optimizations are based on projects:

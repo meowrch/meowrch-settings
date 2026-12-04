@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc="System optimization settings for Meowrch"
 arch=('any')
 url="https://github.com/meowrch/meowrch-settings"
-license=('MIT')
+license=('GPL-3.0-only')
 depends=('iw' 'systemd' 'zram-generator' 'pipewire' 'earlyoom' 'pciutils' 'cachyos-ananicy-rules' 'ananicy-cpp')
 optdepends=('nvidia-utils: for NVIDIA GPU optimizations'
             'amd-ucode: for AMD CPU microcode'
